@@ -90,3 +90,17 @@ export const saveOptionsSchema = z.object({
 })
 
 export type SaveOptionsInput = z.infer<typeof saveOptionsSchema>
+
+export const importQuestionsSchema = z.object({
+  sourceFormId: z.string().min(1), // the form to copy from
+  questionIds: z
+    .array(z.string().min(1))
+    .min(1)
+    .max(100)
+    .refine(
+      (ids) => new Set(ids).size === ids.length,
+      "Each question can appear only once"
+    ),
+  sectionId: z.string().min(1).optional(), // where to put them (default: the last section)
+})
+export type ImportQuestionsInput = z.infer<typeof importQuestionsSchema>
