@@ -7,14 +7,14 @@ import {
 } from "@/lib/validations/section"
 import { deleteSection, updateSection } from "@/lib/services/sections"
 
-type Context = { params: Promise<{ id: string; sectionId: string }> }
+type Context = { params: Promise<{ id: string; sid: string }> }
 
 export async function PATCH(request: Request, { params }: Context) {
   try {
     const user = await getUser()
     if (!user) return sendError(401, "UNAUTHENTICATED", "Sign in to continue")
 
-    const { id, sectionId } = await params
+    const { id, sid: sectionId } = await params
     const body = await request.json().catch(() => null)
     if (body === null)
       return sendError(400, "BAD_REQUEST", "Body must be valid JSON")
@@ -44,7 +44,7 @@ export async function DELETE(request: Request, { params }: Context) {
     const user = await getUser()
     if (!user) return sendError(401, "UNAUTHENTICATED", "Sign in to continue")
 
-    const { id, sectionId } = await params
+    const { id, sid: sectionId } = await params
     const body = await request.json().catch(() => null)
     const result = deleteSectionSchema.safeParse(body)
     if (!result.success) {
