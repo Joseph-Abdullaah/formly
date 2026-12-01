@@ -1,4 +1,4 @@
-import type { OptionKind, QuestionType } from "@prisma/client"
+import type { OptionKind, QuestionType } from "@/generated/prisma/client"
 
 type GradableQuestion = {
   type: QuestionType
