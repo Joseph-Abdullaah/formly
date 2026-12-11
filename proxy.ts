@@ -1,19 +1,17 @@
 import { NextRequest, NextResponse } from "next/server"
-import { headers } from "next/headers"
-import { auth } from "@/lib/auth"
+import { getSessionCookie } from "better-auth/cookies"
 
-export async function proxy(request: NextRequest) {
-  const session = await auth.api.getSession({
-    headers: await headers(),
-  })
+// Optimistic check: no session cookie means not signed in, so send the visitor
+// to sign in and bring them back afterwards. Pages still verify the session
+// itself (lib/session.ts), because a cookie can be stale.
+export function proxy(request: NextRequest) {
+  if (getSessionCookie(request)) return NextResponse.next()
 
-  if (!session) {
-    return NextResponse.redirect(new URL("/sign-in", request.url))
-  }
-
-  return NextResponse.next()
+  const signIn = new URL("/sign-in", request.url)
+  signIn.searchParams.set("callbackURL", request.nextUrl.pathname + request.nextUrl.search)
+  return NextResponse.redirect(signIn)
 }
 
 export const config = {
-  matcher: ["/dashboard"], // Specify the routes the middleware applies to
+  matcher: ["/dashboard/:path*", "/forms/:path*"],
 }
