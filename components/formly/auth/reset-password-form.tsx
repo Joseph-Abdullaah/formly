@@ -4,29 +4,51 @@ import * as React from "react"
 import Link from "next/link"
 import { CheckIcon, ClockIcon } from "lucide-react"
 
-import { AuthHeading, AuthShell, AuthStatus, PasswordInput } from "@/components/formly/auth/auth-shell"
+import {
+  AuthHeading,
+  AuthShell,
+  AuthStatus,
+  FormAlert,
+  PasswordInput,
+} from "@/components/formly/auth/auth-shell"
 import { Button } from "@/components/ui/button"
 import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
-
-/** Mock: the account the reset link belongs to. */
-const MOCK_RESET_EMAIL = "joseph@example.com"
+import { Spinner } from "@/components/ui/spinner"
+import { authClient } from "@/lib/auth-client"
 
 interface ResetPasswordFormProps {
-  /** Show the "link has expired" state (e.g. ?expired=1 until the token check is wired). */
-  expired?: boolean
+  /** The token from the email link (better-auth adds it as ?token=...). */
+  token: string | null
 }
 
-function ResetPasswordForm({ expired = false }: ResetPasswordFormProps) {
+function ResetPasswordForm({ token }: ResetPasswordFormProps) {
   const [password, setPassword] = React.useState("")
   const [confirm, setConfirm] = React.useState("")
   const [tried, setTried] = React.useState(false)
   const [done, setDone] = React.useState(false)
+  // No token (or better-auth sent ?error=INVALID_TOKEN) means the link is spent.
+  const [expired, setExpired] = React.useState(!token)
+  const [pending, setPending] = React.useState(false)
+  const [serverError, setServerError] = React.useState("")
 
   const errors = {
     password: password.length < 8 ? "Use at least 8 characters" : "",
     confirm: confirm !== password ? "The passwords don't match" : "",
   }
   const show = (k: keyof typeof errors) => (tried ? errors[k] : "")
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setTried(true)
+    if (errors.password || errors.confirm || !token) return
+    setPending(true)
+    setServerError("")
+    const { error } = await authClient.resetPassword({ newPassword: password, token })
+    setPending(false)
+    if (!error) return setDone(true)
+    if (error.code === "INVALID_TOKEN" || error.status === 400) return setExpired(true)
+    setServerError("We couldn't change your password. Try again in a moment.")
+  }
 
   let body: React.ReactNode
   if (done) {
@@ -60,20 +82,9 @@ function ResetPasswordForm({ expired = false }: ResetPasswordFormProps) {
     )
   } else {
     body = (
-      <form
-        noValidate
-        className="flex flex-col gap-5"
-        onSubmit={(e) => {
-          e.preventDefault()
-          setTried(true)
-          if (!errors.password && !errors.confirm) setDone(true)
-        }}
-      >
-        <AuthHeading
-          id="rp-title"
-          title="Choose a new password"
-          description={`For ${MOCK_RESET_EMAIL}. Use at least 8 characters.`}
-        />
+      <form noValidate className="flex flex-col gap-5" onSubmit={submit}>
+        <AuthHeading id="rp-title" title="Choose a new password" description="Use at least 8 characters." />
+        {serverError ? <FormAlert>{serverError}</FormAlert> : null}
         <FieldGroup className="gap-5">
           <Field data-invalid={!!show("password") || undefined}>
             <FieldLabel htmlFor="rp-pass">New password</FieldLabel>
@@ -98,7 +109,8 @@ function ResetPasswordForm({ expired = false }: ResetPasswordFormProps) {
             {show("confirm") ? <FieldError>{show("confirm")}</FieldError> : null}
           </Field>
         </FieldGroup>
-        <Button type="submit" className="h-10 w-full">
+        <Button type="submit" className="h-10 w-full" disabled={pending}>
+          {pending ? <Spinner data-icon="inline-start" /> : null}
           Change password
         </Button>
       </form>
