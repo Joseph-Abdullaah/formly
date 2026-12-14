@@ -3,7 +3,6 @@
 import * as React from "react"
 import Link from "next/link"
 import { CopyIcon, EllipsisVerticalIcon, ExternalLinkIcon, PencilIcon, Trash2Icon } from "lucide-react"
-import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/formly/confirm-dialog"
 import type { Accent } from "@/components/formly/form-data"
@@ -81,8 +80,7 @@ function FormCard({
   const commitRename = () => {
     const name = draft.trim() || "Untitled form"
     setRenaming(false)
-    onRename?.(name)
-    toast(`Renamed to “${name}”`)
+    if (name !== title) onRename?.(name)
   }
 
   const meta =
@@ -132,12 +130,7 @@ function FormCard({
                 <PencilIcon />
                 Rename
               </DropdownMenuItem>
-              <DropdownMenuItem
-                onSelect={() => {
-                  onDuplicate?.()
-                  toast(`“${title}” duplicated`)
-                }}
-              >
+              <DropdownMenuItem onSelect={() => onDuplicate?.()}>
                 <CopyIcon />
                 Duplicate
               </DropdownMenuItem>
@@ -146,13 +139,18 @@ function FormCard({
                 Open in new tab
               </DropdownMenuItem>
             </DropdownMenuGroup>
-            <DropdownMenuSeparator />
-            <DropdownMenuGroup>
-              <DropdownMenuItem variant="destructive" onSelect={() => setDeleting(true)}>
-                <Trash2Icon />
-                Delete
-              </DropdownMenuItem>
-            </DropdownMenuGroup>
+            {/* Only the owner gets onDelete; editors don't see Delete. */}
+            {onDelete ? (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuGroup>
+                  <DropdownMenuItem variant="destructive" onSelect={() => setDeleting(true)}>
+                    <Trash2Icon />
+                    Delete
+                  </DropdownMenuItem>
+                </DropdownMenuGroup>
+              </>
+            ) : null}
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
@@ -191,10 +189,7 @@ function FormCard({
         title={`Delete “${title}”?`}
         description={`This removes the form${responses ? ` and its ${responses} responses` : ""}. You can't undo this.`}
         confirmLabel="Delete form"
-        onConfirm={() => {
-          onDelete?.()
-          toast(`“${title}” deleted`)
-        }}
+        onConfirm={() => onDelete?.()}
       />
     </div>
   )
