@@ -36,5 +36,5 @@ export async function deleteQuestion(formId: string, questionId: string) {
     })
 
     return true
-  })
+  }, { timeout: 15000 }) // several round trips to the database; the default 5s is too tight
 }

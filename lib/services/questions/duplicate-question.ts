@@ -59,5 +59,5 @@ export async function duplicateQuestion(formId: string, questionId: string) {
     })
 
     return copy
-  })
+  }, { timeout: 15000 }) // several round trips to the database; the default 5s is too tight
 }
