@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { useRouter } from "next/navigation"
 import { CheckIcon, CodeIcon, CopyIcon, LinkIcon, UsersIcon } from "lucide-react"
 import { toast } from "sonner"
 
@@ -18,14 +19,21 @@ import {
 } from "@/components/ui/dialog"
 import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { Skeleton } from "@/components/ui/skeleton"
+import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
+import { api, errorMessage } from "@/lib/api-client"
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
+/** One row of GET /api/forms/[id]/collaborators. */
 export interface Collaborator {
+  userId: string
   name: string
   email: string
+  image?: string | null
+  role: "owner" | "editor"
 }
 
 export interface ShareDialogProps {
@@ -34,10 +42,13 @@ export interface ShareDialogProps {
   trigger?: React.ReactElement
   /** Full public URL, e.g. https://formly.app/f/k3Jd9aQ2xP7z */
   link: string
-  owner: FormlyUser
+  /** Load and change collaborators through the API. Omit for a local demo. */
+  formId?: string
+  currentUser: FormlyUser
+  /** Only the owner can invite and remove people. */
+  canManage?: boolean
+  /** Demo list used when there is no formId. */
   collaborators?: Collaborator[]
-  onInvite?: (email: string) => void
-  onRemove?: (email: string) => void
   defaultTab?: "link" | "embed" | "people"
 }
 
@@ -62,32 +73,93 @@ function ShareDialog({
   onOpenChange,
   trigger,
   link,
-  owner,
-  collaborators: initialPeople = [],
-  onInvite,
-  onRemove,
+  formId,
+  currentUser,
+  canManage = true,
+  collaborators: demoPeople,
   defaultTab = "link",
 }: ShareDialogProps) {
+  const router = useRouter()
   const [linkCopied, copyLink] = useCopied()
   const [embedCopied, copyEmbed] = useCopied()
   const [width, setWidth] = React.useState("640")
   const [height, setHeight] = React.useState("800")
-  const [people, setPeople] = React.useState(initialPeople)
+  const [people, setPeople] = React.useState<Collaborator[] | null>(
+    formId
+      ? null
+      : [{ userId: "me", name: currentUser.name, email: currentUser.email, role: "owner" }, ...(demoPeople ?? [])]
+  )
+  const [loadError, setLoadError] = React.useState("")
   const [invite, setInvite] = React.useState("")
   const [inviteError, setInviteError] = React.useState("")
+  const [inviting, setInviting] = React.useState(false)
+  const [removing, setRemoving] = React.useState<string | null>(null)
+
+  const base = formId ? `/api/forms/${formId}/collaborators` : null
+
+  const load = React.useCallback(async () => {
+    if (!base) return
+    try {
+      const { items } = await api<{ items: Collaborator[] }>(base)
+      setPeople(items)
+      setLoadError("")
+    } catch (e) {
+      setLoadError(errorMessage(e, "We couldn't load collaborators."))
+    }
+  }, [base])
+
+  // Load (or refresh) the list each time the dialog opens.
+  React.useEffect(() => {
+    // State changes only after the request finishes.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (open) void load()
+  }, [open, load])
 
   const embed = `<iframe src="${link}?embed=1" width="${width}" height="${height}" frameborder="0">Loading…</iframe>`
 
-  const addPerson = () => {
-    const email = invite.trim()
+  const addPerson = async () => {
+    const email = invite.trim().toLowerCase()
     if (!EMAIL_RE.test(email)) return setInviteError("Enter an email address like name@example.com")
-    if (email === owner.email || people.some((p) => p.email === email))
-      return setInviteError("That person already has access")
-    setPeople([...people, { name: email.split("@")[0], email }])
-    setInvite("")
-    setInviteError("")
-    onInvite?.(email)
-    toast.success(`Invited ${email}`)
+    if (people?.some((p) => p.email.toLowerCase() === email)) return setInviteError("That person already has access")
+    if (!base) {
+      setPeople((list) => [...(list ?? []), { userId: email, name: email.split("@")[0], email, role: "editor" }])
+      setInvite("")
+      return toast.success(`Invited ${email}`)
+    }
+    setInviting(true)
+    try {
+      const added = await api<Collaborator>(base, { method: "POST", body: { email } })
+      setPeople((list) => [...(list ?? []), { ...added, role: "editor" }])
+      setInvite("")
+      setInviteError("")
+      toast.success(`Invited ${email}`)
+    } catch (e) {
+      setInviteError(errorMessage(e, "We couldn't invite that person. Try again."))
+    } finally {
+      setInviting(false)
+    }
+  }
+
+  const removePerson = async (p: Collaborator) => {
+    if (base) {
+      setRemoving(p.userId)
+      try {
+        await api(`${base}/${p.userId}`, { method: "DELETE" })
+      } catch (e) {
+        setRemoving(null)
+        return toast.error(errorMessage(e, "We couldn't remove that person. Try again."))
+      }
+      setRemoving(null)
+    }
+    if (base && p.email === currentUser.email) {
+      // Leaving a form you don't own: you no longer have access to it.
+      toast("You left the form")
+      router.replace("/dashboard")
+      router.refresh()
+      return
+    }
+    setPeople((list) => (list ?? []).filter((x) => x.userId !== p.userId))
+    toast(`Removed ${p.email}`)
   }
 
   return (
@@ -160,63 +232,85 @@ function ShareDialog({
           </TabsContent>
 
           <TabsContent value="people" className="flex flex-col gap-4">
-            <form
-              noValidate
-              className="flex items-start gap-2"
-              onSubmit={(e) => {
-                e.preventDefault()
-                addPerson()
-              }}
-            >
-              <Field data-invalid={!!inviteError || undefined} className="flex-1">
-                <FieldLabel htmlFor="invite-email">Add an editor</FieldLabel>
-                <Input
-                  id="invite-email"
-                  type="email"
-                  placeholder="name@example.com"
-                  value={invite}
-                  aria-invalid={!!inviteError}
-                  onChange={(e) => {
-                    setInvite(e.target.value)
-                    setInviteError("")
-                  }}
-                />
-                {inviteError ? <FieldError>{inviteError}</FieldError> : null}
-              </Field>
-              <Button type="submit" className="mt-[22px] flex-none">
-                Invite
-              </Button>
-            </form>
-            <ul className="flex flex-col divide-y rounded-lg border">
-              <li className="flex items-center gap-3 px-3 py-2.5">
-                <UserAvatar user={owner} />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-medium">{owner.name} (you)</span>
-                  <span className="block truncate text-xs text-muted-foreground">{owner.email}</span>
-                </span>
-                <span className="text-xs text-muted-foreground">Owner</span>
-              </li>
-              {people.map((p) => (
-                <li key={p.email} className="flex items-center gap-3 px-3 py-2">
-                  <UserAvatar user={p} />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium">{p.name}</span>
-                    <span className="block truncate text-xs text-muted-foreground">{p.email}</span>
-                  </span>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      setPeople(people.filter((x) => x.email !== p.email))
-                      onRemove?.(p.email)
-                      toast(`Removed ${p.email}`)
+            {canManage ? (
+              <form
+                noValidate
+                className="flex items-start gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  void addPerson()
+                }}
+              >
+                <Field data-invalid={!!inviteError || undefined} className="flex-1">
+                  <FieldLabel htmlFor="invite-email">Add an editor</FieldLabel>
+                  <Input
+                    id="invite-email"
+                    type="email"
+                    placeholder="name@example.com"
+                    value={invite}
+                    aria-invalid={!!inviteError}
+                    onChange={(e) => {
+                      setInvite(e.target.value)
+                      setInviteError("")
                     }}
-                  >
-                    Remove
-                  </Button>
-                </li>
-              ))}
-            </ul>
+                  />
+                  {inviteError ? <FieldError>{inviteError}</FieldError> : null}
+                </Field>
+                <Button type="submit" className="mt-[22px] flex-none" disabled={inviting}>
+                  {inviting ? <Spinner data-icon="inline-start" /> : null}
+                  Invite
+                </Button>
+              </form>
+            ) : (
+              <p className="text-sm text-muted-foreground">Only the owner can add or remove editors.</p>
+            )}
+
+            {loadError ? (
+              <p className="text-sm text-destructive">
+                {loadError}{" "}
+                <Button variant="link" size="sm" className="h-auto p-0" onClick={load}>
+                  Try again
+                </Button>
+              </p>
+            ) : !people ? (
+              <div className="flex flex-col gap-2" aria-label="Loading collaborators">
+                <Skeleton className="h-13" />
+                <Skeleton className="h-13" />
+              </div>
+            ) : (
+              <ul className="flex flex-col divide-y rounded-lg border">
+                {people.map((p) => {
+                  const isMe = p.email === currentUser.email
+                  return (
+                    <li key={p.userId} className="flex items-center gap-3 px-3 py-2.5">
+                      <UserAvatar user={p} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium">
+                          {p.name}
+                          {isMe ? " (you)" : ""}
+                        </span>
+                        <span className="block truncate text-xs text-muted-foreground">{p.email}</span>
+                      </span>
+                      {p.role === "owner" ? (
+                        <span className="text-xs text-muted-foreground">Owner</span>
+                      ) : canManage || isMe ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={removing === p.userId}
+                          onClick={() => removePerson(p)}
+                        >
+                          {removing === p.userId ? <Spinner data-icon="inline-start" /> : null}
+                          {isMe ? "Leave" : "Remove"}
+                        </Button>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">Editor</span>
+                      )}
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
           </TabsContent>
         </Tabs>
 
