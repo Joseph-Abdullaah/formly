@@ -14,16 +14,15 @@ import {
   PrinterIcon,
   SendIcon,
   Trash2Icon,
-  Undo2Icon,
 } from "lucide-react"
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/formly/confirm-dialog"
-import { SAMPLE_FORM, makeQuestion, type Accent, type FormDraft } from "@/components/formly/form-data"
+import type { Accent } from "@/components/formly/form-data"
 import { SaveStatus, type SaveState } from "@/components/formly/save-status"
 import { ShareDialog } from "@/components/formly/share-dialog"
 import { ThemePicker } from "@/components/formly/theme-picker"
-import { MOCK_USER, UserMenu } from "@/components/formly/user-menu"
+import { UserMenu, type FormlyUser } from "@/components/formly/user-menu"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -41,50 +40,80 @@ import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuSeparator,
-  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { Spinner } from "@/components/ui/spinner"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { api, errorMessage } from "@/lib/api-client"
+import type { FormFont } from "@/lib/form-theme"
 import { cn } from "@/lib/utils"
 
-/* ------------------------------------------------------------------ */
-/* Mock form (replace with GET /api/forms/[id])                        */
-/* ------------------------------------------------------------------ */
+export type { FormFont }
 
-const MOCK_EDITOR_FORM = {
-  publicId: "k3Jd9aQ2xP7z",
-  name: "Meetup registration",
-  accent: "violet" as Accent,
-  responseCount: 42,
-  draft: SAMPLE_FORM,
+/** Form settings as GET /api/forms/[id] returns them. */
+export interface FormSettings {
+  acceptingResponses: boolean
+  closedMessage: string | null
+  collectEmails: boolean
+  limitOneResponse: boolean
+  allowEditAfterSubmit: boolean
+  showProgressBar: boolean
+  shuffleQuestions: boolean
+  requiredByDefault: boolean
+  confirmationMessage: string
+  showSubmitAnother: boolean
+  isQuiz: boolean
+  quizSettings: {
+    releaseGrade?: "immediate" | "manual"
+    showMissed?: boolean
+    showCorrect?: boolean
+    showPoints?: boolean
+  } | null
 }
 
-/** A blank form starts with one multiple-choice question (fixed ids keep SSR stable). */
-const NEW_FORM_DRAFT: FormDraft = {
-  title: "Untitled form",
-  description: "",
-  questions: [
-    makeQuestion("MULTIPLE_CHOICE", { id: "q-new", options: [{ id: "o-new", label: "Option 1" }] }),
-  ],
+/** Everything the editor needs, loaded on the server by the editor layout. */
+export interface EditorForm {
+  id: string
+  publicId: string
+  title: string
+  description: string
+  accent: Accent
+  font: FormFont
+  headerImageUrl: string | null
+  settings: FormSettings
+  responseCount: number
+  role: "owner" | "editor"
 }
 
-export type FormFont = "default" | "serif" | "mono"
+type FormPatch = {
+  title?: string
+  description?: string | null
+  theme?: { color?: Accent; font?: FormFont; headerImageUrl?: string | null }
+  settings?: Partial<FormSettings>
+}
 
 interface FormEditorState {
   formId: string
+  publicId: string
   publicLink: string
+  role: "owner" | "editor"
+  user: FormlyUser
   name: string
   setName: (name: string) => void
+  description: string
+  setDescription: (description: string) => void
   accent: Accent
   setAccent: (accent: Accent) => void
   font: FormFont
   setFont: (font: FormFont) => void
-  draft: FormDraft
+  headerImageUrl: string | null
+  setHeaderImageUrl: (url: string | null) => void
+  /** Upload an image for this form (POST /api/forms/[id]/images); returns its URL. */
+  uploadImage: (file: File) => Promise<string>
+  settings: FormSettings
+  updateSettings: (patch: Partial<FormSettings>) => void
   responseCount: number
-  status: SaveState
-  setStatus: (status: SaveState) => void
-  /** Flash "Saving…" then "All changes saved" (800ms after the last call). */
-  touch: () => void
+  setQuestionStatus: (status: SaveState) => void
   openShare: () => void
 }
 
@@ -94,6 +123,62 @@ export function useFormEditor() {
   const ctx = React.useContext(FormEditorContext)
   if (!ctx) throw new Error("useFormEditor must be used inside <FormEditorProvider>")
   return ctx
+}
+
+/** Merge two PATCH bodies, deeply for theme and settings. */
+function mergePatch(a: FormPatch, b: FormPatch): FormPatch {
+  return {
+    ...a,
+    ...b,
+    ...((a.theme || b.theme) && { theme: { ...a.theme, ...b.theme } }),
+    ...((a.settings || b.settings) && { settings: { ...a.settings, ...b.settings } }),
+  }
+}
+
+/**
+ * Saves form-level changes with PATCH /api/forms/[id]. Typing is debounced;
+ * switches and pickers save at once. Changes made while a save is running are
+ * merged and sent right after it.
+ */
+function useFormPatcher(formId: string, onStatus: (s: SaveState) => void) {
+  const pending = React.useRef<FormPatch>({})
+  const timer = React.useRef<ReturnType<typeof setTimeout>>(undefined)
+  const inFlight = React.useRef<Promise<void> | null>(null)
+
+  const send = React.useCallback(async () => {
+    clearTimeout(timer.current)
+    timer.current = undefined
+    if (inFlight.current) await inFlight.current
+    const body = pending.current
+    if (!Object.keys(body).length) return
+    pending.current = {}
+    onStatus("saving")
+    inFlight.current = api(`/api/forms/${formId}`, { method: "PATCH", body })
+      .then(() => {
+        if (!timer.current && !Object.keys(pending.current).length) onStatus("saved")
+      })
+      .catch((e) => {
+        onStatus("error")
+        toast.error(errorMessage(e, "Changes didn't save. Check your connection."))
+      })
+      .finally(() => {
+        inFlight.current = null
+      })
+    await inFlight.current
+  }, [formId, onStatus])
+
+  const patch = React.useCallback(
+    (body: FormPatch, debounce = false) => {
+      pending.current = mergePatch(pending.current, body)
+      onStatus("saving")
+      clearTimeout(timer.current)
+      if (debounce) timer.current = setTimeout(send, 700)
+      else void send()
+    },
+    [onStatus, send]
+  )
+
+  return patch
 }
 
 /* ------------------------------------------------------------------ */
@@ -118,7 +203,23 @@ function HeaderIconButton({
 }
 
 function ThemeDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
-  const { accent, setAccent, touch } = useFormEditor()
+  const { accent, setAccent, headerImageUrl, setHeaderImageUrl, uploadImage } = useFormEditor()
+  const input = React.useRef<HTMLInputElement>(null)
+  const [uploading, setUploading] = React.useState(false)
+
+  const pick = async (file: File | undefined) => {
+    if (!file) return
+    setUploading(true)
+    try {
+      setHeaderImageUrl(await uploadImage(file))
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "The image didn't upload. Try again.")
+    } finally {
+      setUploading(false)
+      if (input.current) input.current.value = ""
+    }
+  }
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-110">
@@ -128,29 +229,37 @@ function ThemeDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: 
             The colour shows on this form&apos;s header, active question and Submit button.
           </DialogDescription>
         </DialogHeader>
-        <div className="flex flex-col gap-5">
-          <div className="flex flex-col gap-2">
-            <span className="text-sm font-medium">Colour</span>
-            <ThemePicker
-              value={accent}
-              onValueChange={(a) => {
-                setAccent(a)
-                touch()
-              }}
-            />
-          </div>
-          <div className="flex flex-col gap-2">
-            <span className="text-sm font-medium">Header image</span>
-            <Button
-              variant="outline"
-              size="sm"
-              className="self-start"
-              onClick={() => toast("Image picker opens here")}
-            >
-              <ImageIcon data-icon="inline-start" />
-              Choose image
+        <div className="flex flex-col gap-2">
+          <span className="text-sm font-medium">Colour</span>
+          <ThemePicker value={accent} onValueChange={setAccent} />
+        </div>
+        <div className="flex flex-col gap-2">
+          <span className="text-sm font-medium">Header image</span>
+          <input
+            ref={input}
+            type="file"
+            accept="image/png,image/jpeg,image/gif,image/webp"
+            className="sr-only"
+            tabIndex={-1}
+            aria-hidden="true"
+            onChange={(e) => pick(e.target.files?.[0])}
+          />
+          {headerImageUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element -- owner-uploaded image on the Blob host
+            <img src={headerImageUrl} alt="" className="h-28 w-full rounded-md border object-cover" />
+          ) : null}
+          <div className="flex gap-2">
+            <Button variant="outline" size="sm" disabled={uploading} onClick={() => input.current?.click()}>
+              {uploading ? <Spinner data-icon="inline-start" /> : <ImageIcon data-icon="inline-start" />}
+              {headerImageUrl ? "Replace image" : "Choose image"}
             </Button>
+            {headerImageUrl ? (
+              <Button variant="ghost" size="sm" onClick={() => setHeaderImageUrl(null)}>
+                Remove
+              </Button>
+            ) : null}
           </div>
+          <p className="text-xs text-muted-foreground">PNG, JPG, GIF or WebP, up to 5 MB. Wide images work best.</p>
         </div>
         <DialogFooter>
           <DialogClose asChild>
@@ -169,21 +278,44 @@ const TABS = [
 ] as const
 
 function EditorHeader({
+  status,
   shareOpen,
   setShareOpen,
 }: {
+  status: SaveState
   shareOpen: boolean
   setShareOpen: (o: boolean) => void
 }) {
-  const { formId, publicLink, name, setName, status, touch, responseCount } = useFormEditor()
+  const { formId, publicLink, role, user, name, setName, responseCount } = useFormEditor()
   const pathname = usePathname()
   const router = useRouter()
   const [themeOpen, setThemeOpen] = React.useState(false)
   const [deleteOpen, setDeleteOpen] = React.useState(false)
   const onQuestions = pathname.endsWith("/edit")
 
+  const makeCopy = async () => {
+    try {
+      const copy = await api<{ id: string; title: string }>(`/api/forms/${formId}/duplicate`, { method: "POST" })
+      toast(`“${copy.title}” created`)
+      router.push(`/forms/${copy.id}/edit`)
+    } catch (e) {
+      toast.error(errorMessage(e, "We couldn't copy the form. Try again."))
+    }
+  }
+
+  const deleteForm = async () => {
+    try {
+      await api(`/api/forms/${formId}`, { method: "DELETE" })
+      toast(`“${name}” deleted`)
+      router.replace("/dashboard")
+      router.refresh()
+    } catch (e) {
+      toast.error(errorMessage(e, "We couldn't delete the form. Try again."))
+    }
+  }
+
   return (
-    <header className="sticky top-0 z-40 border-b bg-background">
+    <header className="sticky top-0 z-40 border-b bg-background print:hidden">
       <div className="flex min-h-header flex-wrap items-center gap-3 px-3 py-2">
         <HeaderIconButton label="Back to dashboard" asChild>
           <Link href="/dashboard">
@@ -203,10 +335,8 @@ function EditorHeader({
           <input
             id="form-name"
             value={name}
-            onChange={(e) => {
-              setName(e.target.value)
-              touch()
-            }}
+            placeholder="Untitled form"
+            onChange={(e) => setName(e.target.value)}
             className="w-full max-w-90 rounded-sm border-b border-transparent bg-transparent text-base leading-[22px] font-semibold outline-none hover:border-border focus:border-form-accent"
           />
           <SaveStatus status={status} />
@@ -239,28 +369,27 @@ function EditorHeader({
             </Tooltip>
             <DropdownMenuContent align="end" className="w-55">
               <DropdownMenuGroup>
-                <DropdownMenuItem onSelect={() => toast(`Copy of “${name}” created`)}>
+                <DropdownMenuItem onSelect={makeCopy}>
                   <CopyIcon />
                   Make a copy
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => toast("Undo arrives with editor history")}>
-                  <Undo2Icon />
-                  Undo last change
-                  <DropdownMenuShortcut>Ctrl+Z</DropdownMenuShortcut>
                 </DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => window.print()}>
                   <PrinterIcon />
                   Print
                 </DropdownMenuItem>
               </DropdownMenuGroup>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem variant="destructive" onSelect={() => setDeleteOpen(true)}>
-                <Trash2Icon />
-                Delete form
-              </DropdownMenuItem>
+              {role === "owner" ? (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem variant="destructive" onSelect={() => setDeleteOpen(true)}>
+                    <Trash2Icon />
+                    Delete form
+                  </DropdownMenuItem>
+                </>
+              ) : null}
             </DropdownMenuContent>
           </DropdownMenu>
-          <UserMenu />
+          <UserMenu user={user} />
         </div>
       </div>
 
@@ -295,20 +424,18 @@ function EditorHeader({
       <ShareDialog
         open={shareOpen}
         onOpenChange={setShareOpen}
+        formId={formId}
         link={publicLink}
-        owner={MOCK_USER}
-        collaborators={[{ name: "Hodan Abdi", email: "hodan@example.com" }]}
+        currentUser={user}
+        canManage={role === "owner"}
       />
       <ConfirmDialog
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
         title={`Delete “${name}”?`}
-        description={`This removes the form and its ${responseCount} responses. You can't undo this.`}
+        description={`This removes the form${responseCount ? ` and its ${responseCount} responses` : ""}. You can't undo this.`}
         confirmLabel="Delete form"
-        onConfirm={() => {
-          toast(`“${name}” deleted`)
-          router.push("/dashboard")
-        }}
+        onConfirm={deleteForm}
       />
     </header>
   )
@@ -316,26 +443,37 @@ function EditorHeader({
 
 /* ------------------------------------------------------------------ */
 
+const RANK: Record<SaveState, number> = { saved: 0, saving: 1, offline: 2, error: 3 }
+
 /** Wraps the Questions, Responses and Settings tabs with the shared editor header. */
-function FormEditorProvider({ formId, children }: { formId: string; children: React.ReactNode }) {
-  const isNew = formId === "new"
-  const [name, setName] = React.useState(isNew ? "Untitled form" : MOCK_EDITOR_FORM.name)
-  const [accent, setAccent] = React.useState<Accent>(MOCK_EDITOR_FORM.accent)
-  const [font, setFont] = React.useState<FormFont>("default")
-  const [status, setStatus] = React.useState<SaveState>("saved")
+function FormEditorProvider({
+  form,
+  user,
+  children,
+}: {
+  form: EditorForm
+  user: FormlyUser
+  children: React.ReactNode
+}) {
+  const [name, setNameState] = React.useState(form.title)
+  const [description, setDescriptionState] = React.useState(form.description)
+  const [accent, setAccentState] = React.useState<Accent>(form.accent)
+  const [font, setFontState] = React.useState<FormFont>(form.font)
+  const [headerImageUrl, setHeaderImageState] = React.useState(form.headerImageUrl)
+  const [settings, setSettings] = React.useState(form.settings)
+  const [formStatus, setFormStatus] = React.useState<SaveState>("saved")
+  const [questionStatus, setQuestionStatus] = React.useState<SaveState>("saved")
+  const [online, setOnline] = React.useState(true)
   const [shareOpen, setShareOpen] = React.useState(false)
-  const timer = React.useRef<ReturnType<typeof setTimeout>>(undefined)
+  const [origin, setOrigin] = React.useState("")
+  const patch = useFormPatcher(form.id, setFormStatus)
 
-  const touch = React.useCallback(() => {
-    setStatus("saving")
-    clearTimeout(timer.current)
-    timer.current = setTimeout(() => setStatus("saved"), 800)
-  }, [])
-
-  // Show "offline" when the browser loses its connection.
   React.useEffect(() => {
-    const off = () => setStatus("offline")
-    const on = () => setStatus("saved")
+    // The public link needs the browser's origin; read it after mount.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setOrigin(window.location.origin)
+    const off = () => setOnline(false)
+    const on = () => setOnline(true)
     window.addEventListener("offline", off)
     window.addEventListener("online", on)
     return () => {
@@ -344,27 +482,66 @@ function FormEditorProvider({ formId, children }: { formId: string; children: Re
     }
   }, [])
 
+  const status: SaveState = !online
+    ? "offline"
+    : RANK[formStatus] >= RANK[questionStatus]
+      ? formStatus
+      : questionStatus
+
   const value: FormEditorState = {
-    formId,
-    publicLink: `https://formly.example/f/${MOCK_EDITOR_FORM.publicId}`,
+    formId: form.id,
+    publicId: form.publicId,
+    publicLink: `${origin}/f/${form.publicId}`,
+    role: form.role,
+    user,
     name,
-    setName,
+    setName: (title) => {
+      setNameState(title)
+      patch({ title: title.trim() || "Untitled form" }, true)
+    },
+    description,
+    setDescription: (d) => {
+      setDescriptionState(d)
+      patch({ description: d || null }, true)
+    },
     accent,
-    setAccent,
+    setAccent: (a) => {
+      setAccentState(a)
+      patch({ theme: { color: a } })
+    },
     font,
-    setFont,
-    draft: isNew ? NEW_FORM_DRAFT : MOCK_EDITOR_FORM.draft,
-    responseCount: isNew ? 0 : MOCK_EDITOR_FORM.responseCount,
-    status,
-    setStatus,
-    touch,
+    setFont: (f) => {
+      setFontState(f)
+      patch({ theme: { font: f } })
+    },
+    settings,
+    updateSettings: (s) => {
+      setSettings((prev) => ({ ...prev, ...s }))
+      const textOnly = Object.keys(s).every((k) => k === "confirmationMessage" || k === "closedMessage")
+      patch({ settings: s }, textOnly)
+    },
+    responseCount: form.responseCount,
+    setQuestionStatus,
     openShare: () => setShareOpen(true),
+    headerImageUrl,
+    setHeaderImageUrl: (url) => {
+      setHeaderImageState(url)
+      patch({ theme: { headerImageUrl: url } })
+    },
+    uploadImage: async (file) => {
+      const data = new FormData()
+      data.set("file", file)
+      const res = await fetch(`/api/forms/${form.id}/images`, { method: "POST", body: data }).catch(() => null)
+      const json = await res?.json().catch(() => null)
+      if (!res?.ok) throw new Error(json?.error?.message ?? "The image didn't upload. Try again.")
+      return json.url as string
+    },
   }
 
   return (
     <FormEditorContext.Provider value={value}>
       <div data-accent={accent} className="flex min-h-svh flex-col bg-background">
-        <EditorHeader shareOpen={shareOpen} setShareOpen={setShareOpen} />
+        <EditorHeader status={status} shareOpen={shareOpen} setShareOpen={setShareOpen} />
         <main className="flex-1 bg-muted px-4 pt-6 pb-24">{children}</main>
       </div>
     </FormEditorContext.Provider>
