@@ -1,16 +1,21 @@
 import Link from "next/link"
 import { EyeIcon, PencilIcon } from "lucide-react"
 
-import { SAMPLE_FORM, type Accent } from "@/components/formly/form-data"
+import type { Accent, FormDraft } from "@/components/formly/form-data"
 import { RespondentForm } from "@/components/formly/respondent-form"
 import { Button } from "@/components/ui/button"
+import type { FormFont } from "@/lib/form-theme"
 
-/* Mock: the form being previewed (replace with GET /api/forms/[id]). */
-const MOCK_PREVIEW = { form: SAMPLE_FORM, accent: "violet" as Accent }
+interface PreviewViewProps {
+  formId: string
+  form: FormDraft
+  accent: Accent
+  font: FormFont
+  collectEmail: boolean
+}
 
 /** Creator's preview: the public form with a banner; nothing is recorded. */
-function PreviewView({ formId }: { formId: string }) {
-  const { form, accent } = MOCK_PREVIEW
+function PreviewView({ formId, form, accent, font, collectEmail }: PreviewViewProps) {
   return (
     <div className="min-h-svh bg-background">
       <div className="sticky top-0 z-40 flex h-14 items-center gap-3 bg-primary px-4 text-primary-foreground">
@@ -23,7 +28,7 @@ function PreviewView({ formId }: { formId: string }) {
           </Link>
         </Button>
       </div>
-      <RespondentForm form={form} accent={accent} preview collectEmail />
+      <RespondentForm form={form} accent={accent} font={font} preview collectEmail={collectEmail} />
     </div>
   )
 }

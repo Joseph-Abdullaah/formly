@@ -1,65 +1,69 @@
 import Link from "next/link"
-import { LockIcon } from "lucide-react"
+import { LockIcon, LogInIcon } from "lucide-react"
 
-import { SAMPLE_FORM, makeQuestion, type Accent, type FormDraft } from "@/components/formly/form-data"
+import type { ApiQuestion } from "@/components/formly/editor/question-mapping"
+import { fromApi, isEditorType } from "@/components/formly/editor/question-mapping"
+import type { Accent, FormDraft } from "@/components/formly/form-data"
 import { FormHeaderCard } from "@/components/formly/form-header-card"
-import { RespondentForm } from "@/components/formly/respondent-form"
+import { PublicFormClient } from "@/components/formly/respondent/public-form-client"
 import { Button } from "@/components/ui/button"
+import { parseTheme } from "@/lib/form-theme"
+import type { getPublicForm } from "@/lib/services/public"
 
-/* ------------------------------------------------------------------ */
-/* Mock public forms (replace with a lookup by Form.publicId)          */
-/*   /f/k3Jd9aQ2xP7z  open form                                        */
-/*   /f/L4bG7cQ9mN2x  closed form                                      */
-/*   anything else    404                                              */
-/* ------------------------------------------------------------------ */
+type PublicFormData = NonNullable<Awaited<ReturnType<typeof getPublicForm>>>
 
-export interface PublicForm {
-  publicId: string
-  form: FormDraft
-  accent: Accent
-  font: "default" | "serif" | "mono"
-  collectEmails: boolean
-  acceptingResponses: boolean
-  closedMessage?: string
-  confirmationMessage: string
-  showSubmitAnother: boolean
+function shuffled<T>(list: T[]): T[] {
+  const a = list.slice()
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[a[i], a[j]] = [a[j], a[i]]
+  }
+  return a
 }
 
-const MOCK_PUBLIC_FORMS: PublicForm[] = [
-  {
-    publicId: "k3Jd9aQ2xP7z",
-    form: SAMPLE_FORM,
-    accent: "violet",
-    font: "default",
-    collectEmails: true,
-    acceptingResponses: true,
-    confirmationMessage:
-      "Thanks for registering. We'll send the venue details to your email a day before the meetup.",
-    showSubmitAnother: true,
+/**
+ * The form as the respondent form shows it: sections in order, then their
+ * questions. Shuffling happens here, on the server, so the page renders the
+ * same order on the server and in the browser.
+ */
+export function toDraft(
+  form: {
+    title: string
+    description: string | null
+    theme?: unknown
+    sections: {
+      id: string
+      title: string | null
+      description: string | null
+      afterAction: "NEXT" | "GO_TO_SECTION" | "SUBMIT"
+      targetSectionId: string | null
+      questions: Omit<ApiQuestion, "sectionId">[]
+    }[]
   },
-  {
-    publicId: "L4bG7cQ9mN2x",
-    form: {
-      title: "Lab group sign-up",
-      description: "Pick a lab slot for this semester.",
-      questions: [makeQuestion("SHORT_ANSWER", { id: "lab-q1", title: "Student ID", required: true })],
-    },
-    accent: "orange",
-    font: "default",
-    collectEmails: false,
-    acceptingResponses: false,
-    closedMessage:
-      "All lab groups are full for this semester. Contact the course office if you still need a place.",
-    confirmationMessage: "Your response has been recorded.",
-    showSubmitAnother: false,
-  },
-]
-
-export function findMockPublicForm(publicId: string) {
-  return MOCK_PUBLIC_FORMS.find((f) => f.publicId === publicId) ?? null
+  opts: { shuffleQuestions?: boolean } = {}
+): FormDraft {
+  return {
+    title: form.title,
+    description: form.description ?? "",
+    headerImageUrl: parseTheme(form.theme).headerImageUrl,
+    sections: form.sections.map((s) => ({
+      id: s.id,
+      title: s.title ?? "",
+      description: s.description ?? "",
+      afterAction: s.afterAction,
+      targetSectionId: s.targetSectionId,
+    })),
+    questions: form.sections.flatMap((s) => {
+      const list = s.questions
+        .filter((q) => isEditorType(q.type))
+        .map((q) => {
+          const draft = fromApi({ ...q, sectionId: s.id })
+          return draft.shuffle ? { ...draft, options: shuffled(draft.options) } : draft
+        })
+      return opts.shuffleQuestions ? shuffled(list) : list
+    }),
+  }
 }
-
-/* ------------------------------------------------------------------ */
 
 function RespondentFooter() {
   return (
@@ -83,17 +87,31 @@ function RespondentFooter() {
   )
 }
 
-function ClosedForm({ title, message }: { title: string; message?: string }) {
+/** Title card with a short message: closed, sign in, already answered. */
+function MessageCard({
+  title,
+  icon: Icon,
+  heading,
+  children,
+  action,
+}: {
+  title: string
+  icon: typeof LockIcon
+  heading: string
+  children?: React.ReactNode
+  action?: React.ReactNode
+}) {
   return (
     <div className="mx-auto w-full max-w-respondent px-3 py-4 sm:px-4 sm:py-10">
       <FormHeaderCard editable={false} title={title}>
         <div className="mt-5 flex items-start gap-3">
           <span className="grid size-8 flex-none place-items-center rounded-full bg-muted">
-            <LockIcon aria-hidden="true" className="size-4" />
+            <Icon aria-hidden="true" className="size-4" />
           </span>
           <div>
-            <p className="text-base font-medium">This form is no longer accepting responses.</p>
-            {message ? <p className="mt-1.5 text-[15px] leading-[22px] text-muted-foreground">{message}</p> : null}
+            <p className="text-base font-medium">{heading}</p>
+            {children ? <p className="mt-1.5 text-[15px] leading-[22px] text-muted-foreground">{children}</p> : null}
+            {action ? <div className="mt-4">{action}</div> : null}
           </div>
         </div>
       </FormHeaderCard>
@@ -101,28 +119,59 @@ function ClosedForm({ title, message }: { title: string; message?: string }) {
   )
 }
 
-/** The public page at /f/[publicId]: open form, or the closed message. */
-function PublicFormView({ publicForm: p }: { publicForm: PublicForm }) {
+/** The public page at /f/[publicId]: the open form, or why it can't be answered. */
+function PublicFormView({ form }: { form: PublicFormData }) {
+  const theme = parseTheme(form.theme)
+  const accent: Accent = theme.accent
+
+  let body: React.ReactNode
+  if (form.status === "closed") {
+    body = (
+      <MessageCard title={form.title} icon={LockIcon} heading="This form is no longer accepting responses.">
+        {form.closedMessage}
+      </MessageCard>
+    )
+  } else if (form.requiresSignIn) {
+    body = (
+      <MessageCard
+        title={form.title}
+        icon={LogInIcon}
+        heading="Sign in to respond"
+        action={
+          <Button asChild variant="accent">
+            <Link href={`/sign-in?callbackURL=${encodeURIComponent(`/f/${form.publicId}`)}`}>Sign in</Link>
+          </Button>
+        }
+      >
+        This form takes one response per person, so it needs to know who you are.
+      </MessageCard>
+    )
+  } else if (form.alreadyResponded) {
+    body = (
+      <MessageCard title={form.title} icon={LockIcon} heading="You've already responded">
+        This form takes one response per person.
+      </MessageCard>
+    )
+  } else {
+    body = (
+      <PublicFormClient
+        publicId={form.publicId}
+        form={toDraft(form, { shuffleQuestions: form.shuffleQuestions })}
+        accent={accent}
+        font={theme.font}
+        collectEmail={form.collectEmails}
+        showProgressBar={form.showProgressBar}
+        showSubmitAnother={form.showSubmitAnother}
+      />
+    )
+  }
+
   return (
     <div
-      data-accent={p.accent}
+      data-accent={accent}
       className="flex min-h-svh flex-col bg-[color-mix(in_oklch,var(--form-accent)_5%,var(--background))]"
     >
-      <div className="flex-1">
-        {p.acceptingResponses ? (
-          <RespondentForm
-            form={p.form}
-            accent={p.accent}
-            font={p.font}
-            collectEmail={p.collectEmails}
-            confirmationMessage={p.confirmationMessage}
-            showSubmitAnother={p.showSubmitAnother}
-            className="bg-transparent"
-          />
-        ) : (
-          <ClosedForm title={p.form.title} message={p.closedMessage} />
-        )}
-      </div>
+      <div className="flex-1">{body}</div>
       <RespondentFooter />
     </div>
   )
