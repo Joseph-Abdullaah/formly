@@ -42,6 +42,21 @@ export function isEmptyAnswer(value: unknown): boolean {
 
 const INVALID = "This answer isn't valid"
 
+// "Response validation" on short answer and paragraph questions:
+// config.validation = { kind: "length", value: maxChars } | { kind: "email" } | { kind: "number" }
+// Returns an error message, or null if the text passes (or there is no rule).
+export function checkTextRule(rule: unknown, text: string): string | null {
+  const r = (rule ?? null) as { kind?: string; value?: number } | null
+  if (!r?.kind) return null
+  if (r.kind === "length" && typeof r.value === "number" && text.length > r.value)
+    return `Use at most ${r.value} characters`
+  if (r.kind === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text.trim()))
+    return "Enter an email address like name@example.com"
+  if (r.kind === "number" && (text.trim() === "" || Number.isNaN(Number(text.trim()))))
+    return "Enter a number"
+  return null
+}
+
 // Returns an error message, or null if the answer is fine
 export function checkAnswer(
   question: CheckableQuestion,
@@ -112,7 +127,12 @@ export function checkAnswer(
     }
 
     case "SHORT_ANSWER":
-    case "PARAGRAPH":
+    case "PARAGRAPH": {
+      const parsed = answerSchemas[question.type].safeParse(value)
+      if (!parsed.success) return INVALID
+      return checkTextRule(config.validation, parsed.data)
+    }
+
     case "DATE":
     case "TIME":
     case "FILE_UPLOAD":
