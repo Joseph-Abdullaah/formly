@@ -26,10 +26,23 @@ export interface EmailQuestion {
   required?: boolean
 }
 
-export type AnswerValue = string | string[] | undefined
+/**
+ * text, date, time, scale and single choices: string. Checkboxes and files:
+ * string[]. Grids: { rowId: columnId } or { rowId: columnId[] }.
+ */
+export type AnswerValue = string | string[] | Record<string, string | string[]> | undefined
 
-/** "Other" answers are stored with this prefix so the free text travels with the choice. */
-export const OTHER_PREFIX = "__other__:"
+/** Mirrors the server's isEmptyAnswer: nothing picked or typed. */
+export function isEmptyAnswer(v: AnswerValue) {
+  if (v === undefined || v === "" || v === OTHER_PREFIX) return true
+  if (Array.isArray(v)) return v.filter((x) => x !== OTHER_PREFIX).length === 0
+  if (typeof v === "object") return Object.values(v).every((x) => (Array.isArray(x) ? x.length === 0 : !x))
+  return false
+}
+
+import { FILE_SEP, OTHER_PREFIX } from "@/components/formly/respondent/answer-values"
+
+export { FILE_SEP, OTHER_PREFIX }
 
 // 16px text and 44px targets so phones don't zoom; checked states take the form accent.
 const bigInput = "h-11 text-base md:text-base"
@@ -38,7 +51,85 @@ const themedRadio =
 const themedCheckbox =
   "size-5 border-2 data-[state=checked]:border-form-accent data-[state=checked]:bg-form-accent data-[state=checked]:text-on-form-accent"
 
+
+export type UploadFn = (questionId: string, file: File) => Promise<{ fileId: string; name: string }>
+
+function FileAnswer({
+  questionId,
+  value,
+  onChange,
+  onUpload,
+  describedBy,
+  labelledBy,
+}: {
+  questionId: string
+  value: string[]
+  onChange: (v: AnswerValue) => void
+  onUpload?: UploadFn
+  describedBy?: string
+  labelledBy: string
+}) {
+  const input = React.useRef<HTMLInputElement>(null)
+  const [uploading, setUploading] = React.useState(false)
+  const [error, setError] = React.useState("")
+
+  const pick = async (file: File | undefined) => {
+    if (!file) return
+    if (!onUpload) return onChange([`preview${FILE_SEP}${file.name}`])
+    setUploading(true)
+    setError("")
+    try {
+      const up = await onUpload(questionId, file)
+      onChange([`${up.fileId}${FILE_SEP}${up.name}`])
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "The file didn't upload. Try again.")
+    } finally {
+      setUploading(false)
+      if (input.current) input.current.value = ""
+    }
+  }
+
+  const name = value[0]?.split(FILE_SEP)[1]
+  return (
+    <div className="flex flex-col gap-2">
+      <input
+        ref={input}
+        type="file"
+        className="sr-only"
+        tabIndex={-1}
+        aria-hidden="true"
+        onChange={(e) => pick(e.target.files?.[0])}
+      />
+      {name ? (
+        <div className="flex items-center gap-2 rounded-md border px-3 py-2 text-sm">
+          <UploadIcon aria-hidden="true" className="size-4 text-muted-foreground" />
+          <span className="min-w-0 flex-1 truncate">{name}</span>
+          <Button type="button" variant="ghost" size="sm" onClick={() => onChange([])}>
+            Remove
+          </Button>
+        </div>
+      ) : (
+        <Button
+          type="button"
+          variant="outline"
+          className="self-start"
+          aria-describedby={describedBy}
+          aria-labelledby={labelledBy}
+          disabled={uploading}
+          onClick={() => input.current?.click()}
+        >
+          <UploadIcon />
+          {uploading ? "Uploading…" : "Add file"}
+        </Button>
+      )}
+      {error ? <p className="text-sm text-destructive">{error}</p> : null}
+    </div>
+  )
+}
+
 interface RespondentQuestionProps {
+  /** Uploads a file for FILE_UPLOAD questions (public form only). */
+  onUpload?: UploadFn
   question: Question | EmailQuestion
   value: AnswerValue
   onChange: (value: AnswerValue) => void
@@ -47,7 +138,7 @@ interface RespondentQuestionProps {
 }
 
 /** One question as respondents see it, for every type. */
-function RespondentQuestion({ question: q, value, onChange, error, className }: RespondentQuestionProps) {
+function RespondentQuestion({ question: q, value, onChange, error, className, onUpload }: RespondentQuestionProps) {
   const id = React.useId()
   const titleId = `${id}-title`
   const errorId = `${id}-error`
@@ -56,8 +147,94 @@ function RespondentQuestion({ question: q, value, onChange, error, className }: 
   const required = !!q.required
   const full = q.type === "EMAIL" ? null : q
 
+  // Title and image blocks: no answer, just content.
+  if (q.type === "TITLE_BLOCK" || q.type === "IMAGE_BLOCK") {
+    return (
+      <section aria-labelledby={q.title ? titleId : undefined} className={cn("flex flex-col gap-3 rounded-lg border bg-card p-6 text-card-foreground shadow-sm", className)}>
+        {q.title ? (
+          <h2 id={titleId} className={q.type === "TITLE_BLOCK" ? "text-lg font-semibold" : "text-base"}>
+            {q.title}
+          </h2>
+        ) : null}
+        {q.type === "TITLE_BLOCK" && q.description ? (
+          <p className="text-sm whitespace-pre-line text-muted-foreground">{q.description}</p>
+        ) : null}
+        {q.type === "IMAGE_BLOCK" && q.imageUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element -- owner-uploaded image on the Blob host
+          <img src={q.imageUrl} alt={q.title || ""} className="max-h-[480px] w-full rounded-md object-contain" />
+        ) : null}
+      </section>
+    )
+  }
+
   let control: React.ReactNode
   switch (q.type) {
+    case "MC_GRID":
+    case "CHECKBOX_GRID": {
+      const grid = (value as Record<string, string | string[]>) ?? {}
+      const multi = q.type === "CHECKBOX_GRID"
+      const pick = (rowId: string, colId: string, on: boolean) => {
+        const next = { ...grid }
+        if (multi) {
+          const cur = (grid[rowId] as string[]) ?? []
+          next[rowId] = on ? [...cur, colId] : cur.filter((c) => c !== colId)
+          if (!(next[rowId] as string[]).length) delete next[rowId]
+        } else {
+          next[rowId] = colId
+        }
+        onChange(next)
+      }
+      control = (
+        <div className="overflow-x-auto" role="group" aria-labelledby={titleId} aria-describedby={describedBy}>
+          <table className="w-full min-w-max border-separate border-spacing-y-1 text-sm">
+            <thead>
+              <tr>
+                <th className="w-1/3" />
+                {q.columns.map((c) => (
+                  <th key={c.id} scope="col" className="px-2 pb-1 text-center text-xs font-normal text-muted-foreground">
+                    {c.label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {q.rows.map((r) => (
+                <tr key={r.id} className="bg-muted/50">
+                  <th scope="row" className="rounded-l-md py-2.5 pr-3 pl-3 text-left font-normal">
+                    {r.label}
+                  </th>
+                  {q.columns.map((c, ci) => {
+                    const on = multi ? ((grid[r.id] as string[]) ?? []).includes(c.id) : grid[r.id] === c.id
+                    return (
+                      <td key={c.id} className={cn("px-2 text-center", ci === q.columns.length - 1 && "rounded-r-md")}>
+                        {multi ? (
+                          <Checkbox
+                            aria-label={`${r.label}: ${c.label}`}
+                            checked={on}
+                            onCheckedChange={(v) => pick(r.id, c.id, v === true)}
+                            className={themedCheckbox}
+                          />
+                        ) : (
+                          <input
+                            type="radio"
+                            name={`${id}-${r.id}`}
+                            aria-label={`${r.label}: ${c.label}`}
+                            checked={on}
+                            onChange={() => pick(r.id, c.id, true)}
+                            className="size-5 cursor-pointer accent-[var(--form-accent)]"
+                          />
+                        )}
+                      </td>
+                    )
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )
+      break
+    }
     case "EMAIL":
     case "SHORT_ANSWER":
     case "DATE":
@@ -234,10 +411,14 @@ function RespondentQuestion({ question: q, value, onChange, error, className }: 
     }
     case "FILE_UPLOAD":
       control = (
-        <Button type="button" variant="outline" className="self-start" aria-describedby={describedBy}>
-          <UploadIcon />
-          Add file
-        </Button>
+        <FileAnswer
+          questionId={q.id}
+          value={(value as string[]) ?? []}
+          onChange={onChange}
+          onUpload={onUpload}
+          describedBy={describedBy}
+          labelledBy={titleId}
+        />
       )
       break
   }
