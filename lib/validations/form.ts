@@ -1,7 +1,10 @@
 import { z } from "zod"
+import { TEMPLATE_KEYS } from "@/lib/templates"
+import { imageUrlSchema } from "./image-url"
 
 export const createFormSchema = z.object({
   title: z.string().trim().max(200).optional(),
+  template: z.enum(TEMPLATE_KEYS).optional(), // start from a template (lib/templates.ts)
 })
 
 export const listFormsSchema = z.object({
@@ -24,7 +27,7 @@ const themeSchema = z
       "slate",
     ]),
     font: z.enum(["default", "serif", "mono"]),
-    headerImageUrl: z.string().url().nullable(),
+    headerImageUrl: imageUrlSchema.nullable(),
   })
   .partial()
 

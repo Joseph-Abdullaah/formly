@@ -13,6 +13,7 @@ export function getResponseQuestions(formId: string) {
       title: true,
       type: true,
       deletedAt: true,
+      points: true,
       options: { select: { id: true, kind: true, label: true } },
     },
   })

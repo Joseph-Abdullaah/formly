@@ -15,6 +15,7 @@ export async function getPublicForm(publicId: string, userId: string | null) {
       limitOneResponse: true,
       showProgressBar: true,
       shuffleQuestions: true,
+      showSubmitAnother: true,
       sections: {
         orderBy: { position: "asc" },
         select: {

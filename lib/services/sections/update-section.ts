@@ -65,5 +65,5 @@ export async function updateSection(
     })
 
     return { status: "ok", section }
-  })
+  }, { timeout: 15000 }) // several round trips to the database; the default 5s is too tight
 }

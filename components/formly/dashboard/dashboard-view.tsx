@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import Link from "next/link"
+import { useRouter } from "next/navigation"
 import {
   CopyIcon,
   EllipsisVerticalIcon,
@@ -14,8 +15,10 @@ import {
 import { toast } from "sonner"
 
 import { AppHeader } from "@/components/formly/app-header"
+import { ConfirmDialog } from "@/components/formly/confirm-dialog"
 import { FormCard, FormThumb } from "@/components/formly/form-card"
 import type { Accent } from "@/components/formly/form-data"
+import type { FormlyUser } from "@/components/formly/user-menu"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -27,81 +30,93 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Spinner } from "@/components/ui/spinner"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
+import { api, errorMessage } from "@/lib/api-client"
 
-/* ------------------------------------------------------------------ */
-/* Mock data (replace with GET /api/forms)                             */
-/* ------------------------------------------------------------------ */
-
-interface DashboardForm {
+/** One row of GET /api/forms, shaped on the server for the dashboard. */
+export interface DashboardForm {
   id: string
   title: string
   accent: Accent
+  /** Pre-formatted on the server, e.g. "2 hours ago". */
   edited: string
   responses: number
   status?: "closed" | "quiz"
-  /** Sort keys: higher = more recent. */
-  updatedRank: number
-  openedRank: number
+  role: "owner" | "editor"
+  updatedAt: string
+  lastOpenedAt: string | null
 }
 
-const MOCK_FORMS: DashboardForm[] = [
-  { id: "meetup-registration", title: "Meetup registration", accent: "violet", edited: "2 hours ago", responses: 42, updatedRank: 9, openedRank: 9 },
-  { id: "session-feedback", title: "Session feedback, day 1", accent: "emerald", edited: "Yesterday", responses: 118, updatedRank: 8, openedRank: 6 },
-  { id: "networking-quiz", title: "Networking basics quiz", accent: "blue", edited: "3 Oct", responses: 26, status: "quiz", updatedRank: 7, openedRank: 8 },
-  { id: "lab-group-signup", title: "Lab group sign-up", accent: "orange", edited: "28 Sep", responses: 30, status: "closed", updatedRank: 6, openedRank: 3 },
-  { id: "course-evaluation", title: "Course evaluation: Web Development", accent: "slate", edited: "21 Sep", responses: 64, updatedRank: 5, openedRank: 7 },
-  { id: "volunteer-availability", title: "Volunteer availability", accent: "rose", edited: "14 Sep", responses: 9, updatedRank: 4, openedRank: 4 },
-  { id: "untitled", title: "Untitled form", accent: "violet", edited: "2 Sep", responses: 0, updatedRank: 3, openedRank: 2 },
-]
-
-const TEMPLATES: { name: string; accent: Accent }[] = [
-  { name: "Event registration", accent: "blue" },
-  { name: "Feedback survey", accent: "emerald" },
-  { name: "Quiz", accent: "amber" },
-  { name: "Contact information", accent: "rose" },
-  { name: "Course evaluation", accent: "slate" },
+/** Template tiles: the server builds the starter questions (lib/templates.ts). */
+const TEMPLATES: { key: string; name: string; accent: Accent }[] = [
+  { key: "event-registration", name: "Event registration", accent: "blue" },
+  { key: "feedback-survey", name: "Feedback survey", accent: "emerald" },
+  { key: "quiz", name: "Quiz", accent: "amber" },
+  { key: "contact-information", name: "Contact information", accent: "rose" },
+  { key: "course-evaluation", name: "Course evaluation", accent: "slate" },
 ]
 
 type Sort = "updated" | "opened" | "title"
 type View = "grid" | "list"
 
+/** POST /api/forms, then open the new form in the editor. */
+function useCreateForm() {
+  const router = useRouter()
+  const [creating, setCreating] = React.useState<string | null>(null)
+  /** Blank form, or one built from a template key. */
+  const create = async (template?: string) => {
+    if (creating) return
+    setCreating(template ?? "blank")
+    try {
+      const form = await api<{ id: string }>("/api/forms", { method: "POST", body: template ? { template } : {} })
+      router.push(`/forms/${form.id}/edit`)
+    } catch (e) {
+      setCreating(null)
+      toast.error(errorMessage(e, "We couldn't create the form. Try again."))
+    }
+  }
+  return { creating, create }
+}
+
 /* ------------------------------------------------------------------ */
 
-function NewFormBand() {
+function NewFormBand({ creating, create }: ReturnType<typeof useCreateForm>) {
+  const tile =
+    "group flex flex-col gap-2 rounded-xl text-left outline-none disabled:cursor-wait disabled:opacity-60"
   return (
     <section aria-labelledby="new-form" className="bg-muted px-4 pt-6 pb-8 sm:px-6">
       <div className="mx-auto flex max-w-dashboard flex-col gap-4">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <h2 id="new-form" className="text-base font-semibold">
-            Start a new form
-          </h2>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => toast("The template gallery arrives with templates")}
-          >
-            Template gallery
-          </Button>
-        </div>
+        <h2 id="new-form" className="text-base font-semibold">
+          Start a new form
+        </h2>
         <div className="grid grid-cols-[repeat(auto-fill,minmax(140px,1fr))] gap-4 sm:grid-cols-[repeat(auto-fill,minmax(160px,1fr))]">
-          <Link href="/forms/new/edit" className="group flex flex-col gap-2 outline-none">
+          <button type="button" className={tile} disabled={!!creating} onClick={() => create()}>
             <span className="grid h-33 place-items-center rounded-xl border-[1.5px] border-dashed bg-card text-muted-foreground transition-colors group-hover:border-ring group-focus-visible:ring-[3px] group-focus-visible:ring-ring/50">
-              <PlusIcon aria-hidden="true" className="size-8 stroke-[1.5]" />
+              {creating === "blank" ? (
+                <Spinner className="size-6" />
+              ) : (
+                <PlusIcon aria-hidden="true" className="size-8 stroke-[1.5]" />
+              )}
             </span>
             <span className="text-sm font-medium">Blank form</span>
-          </Link>
+          </button>
           {TEMPLATES.map((t) => (
-            <Link
+            <button
               key={t.name}
-              href="/forms/new/edit"
+              type="button"
               data-accent={t.accent}
-              className="group flex flex-col gap-2 outline-none"
+              className={tile}
+              disabled={!!creating}
+              onClick={() => create(t.key)}
             >
-              <FormThumb className="rounded-xl border transition-colors group-hover:border-ring group-focus-visible:ring-[3px] group-focus-visible:ring-ring/50" />
-              <span className="text-sm font-medium">{t.name}</span>
-            </Link>
+              <FormThumb className="w-full rounded-xl border transition-colors group-hover:border-ring group-focus-visible:ring-[3px] group-focus-visible:ring-ring/50" />
+              <span className="flex items-center gap-2 text-sm font-medium">
+                {creating === t.key ? <Spinner className="size-3.5" /> : null}
+                {t.name}
+              </span>
+            </button>
           ))}
         </div>
       </div>
@@ -109,7 +124,16 @@ function NewFormBand() {
   )
 }
 
-function FormsListTable({ forms, onDelete }: { forms: DashboardForm[]; onDelete: (f: DashboardForm) => void }) {
+function FormsListTable({
+  forms,
+  onDuplicate,
+  onDelete,
+}: {
+  forms: DashboardForm[]
+  onDuplicate: (f: DashboardForm) => void
+  onDelete: (f: DashboardForm) => void
+}) {
+  const [deleting, setDeleting] = React.useState<DashboardForm | null>(null)
   return (
     <div className="overflow-hidden rounded-xl border bg-card">
       <Table>
@@ -139,7 +163,9 @@ function FormsListTable({ forms, onDelete }: { forms: DashboardForm[]; onDelete:
               </TableCell>
               <TableCell className="tabular-nums">{f.responses || "–"}</TableCell>
               <TableCell className="hidden text-muted-foreground sm:table-cell">{f.edited}</TableCell>
-              <TableCell className="hidden text-muted-foreground md:table-cell">me</TableCell>
+              <TableCell className="hidden text-muted-foreground md:table-cell">
+                {f.role === "owner" ? "me" : "shared with me"}
+              </TableCell>
               <TableCell className="text-right">
                 <DropdownMenu modal={false}>
                   <DropdownMenuTrigger asChild>
@@ -149,7 +175,7 @@ function FormsListTable({ forms, onDelete }: { forms: DashboardForm[]; onDelete:
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="w-50">
                     <DropdownMenuGroup>
-                      <DropdownMenuItem onSelect={() => toast(`“${f.title}” duplicated`)}>
+                      <DropdownMenuItem onSelect={() => onDuplicate(f)}>
                         <CopyIcon />
                         Duplicate
                       </DropdownMenuItem>
@@ -160,11 +186,15 @@ function FormsListTable({ forms, onDelete }: { forms: DashboardForm[]; onDelete:
                         </a>
                       </DropdownMenuItem>
                     </DropdownMenuGroup>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem variant="destructive" onSelect={() => onDelete(f)}>
-                      <Trash2Icon />
-                      Delete
-                    </DropdownMenuItem>
+                    {f.role === "owner" ? (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem variant="destructive" onSelect={() => setDeleting(f)}>
+                          <Trash2Icon />
+                          Delete
+                        </DropdownMenuItem>
+                      </>
+                    ) : null}
                   </DropdownMenuContent>
                 </DropdownMenu>
               </TableCell>
@@ -172,11 +202,20 @@ function FormsListTable({ forms, onDelete }: { forms: DashboardForm[]; onDelete:
           ))}
         </TableBody>
       </Table>
+      <ConfirmDialog
+        open={!!deleting}
+        onOpenChange={(o) => !o && setDeleting(null)}
+        title={`Delete “${deleting?.title ?? ""}”?`}
+        description={`This removes the form${deleting?.responses ? ` and its ${deleting.responses} responses` : ""}. You can't undo this.`}
+        confirmLabel="Delete form"
+        onConfirm={() => deleting && onDelete(deleting)}
+      />
     </div>
   )
 }
 
-function LoadingGrid() {
+/** Skeleton cards while the dashboard loads (also used by app/dashboard/loading.tsx). */
+export function LoadingGrid() {
   return (
     <div
       aria-busy="true"
@@ -197,7 +236,7 @@ function LoadingGrid() {
 }
 
 /** First-run dashboard: no forms yet. */
-function DashboardEmpty() {
+function DashboardEmpty({ creating, create }: ReturnType<typeof useCreateForm>) {
   return (
     <main className="grid flex-1 place-items-center px-4 py-12">
       <section aria-labelledby="empty-title" className="flex max-w-130 flex-col items-center gap-4 text-center">
@@ -216,14 +255,13 @@ function DashboardEmpty() {
           Start from a blank form or a template. Everything you write saves automatically.
         </p>
         <div className="mt-2 flex flex-wrap justify-center gap-3">
-          <Button asChild size="lg">
-            <Link href="/forms/new/edit">
-              <PlusIcon data-icon="inline-start" />
-              Blank form
-            </Link>
+          <Button size="lg" disabled={!!creating} onClick={() => create()}>
+            {creating === "blank" ? <Spinner data-icon="inline-start" /> : <PlusIcon data-icon="inline-start" />}
+            Blank form
           </Button>
-          <Button asChild size="lg" variant="outline">
-            <Link href="/dashboard">Browse templates</Link>
+          <Button size="lg" variant="outline" disabled={!!creating} onClick={() => create("event-registration")}>
+            {creating === "event-registration" ? <Spinner data-icon="inline-start" /> : null}
+            Event registration
           </Button>
         </div>
       </section>
@@ -232,42 +270,81 @@ function DashboardEmpty() {
 }
 
 export interface DashboardViewProps {
-  /** Mock states for reviewing the design: empty account or loading skeletons. */
-  initialState?: "empty" | "loading"
+  user: FormlyUser
+  forms: DashboardForm[]
 }
 
-/** The signed-in dashboard: new-form band, then recent forms as a grid or list. */
-function DashboardView({ initialState }: DashboardViewProps) {
-  const [forms, setForms] = React.useState(initialState === "empty" ? [] : MOCK_FORMS)
+/** The signed-in dashboard: new-form band, then the user's forms as a grid or list. */
+function DashboardView({ user, forms: serverForms }: DashboardViewProps) {
+  const router = useRouter()
+  const creator = useCreateForm()
+  const [forms, setForms] = React.useState(serverForms)
   const [q, setQ] = React.useState("")
   const [sort, setSort] = React.useState<Sort>("updated")
   const [view, setView] = React.useState<View>("grid")
-  const loading = initialState === "loading"
+
+  // Take fresh server data after router.refresh().
+  const [lastServerForms, setLastServerForms] = React.useState(serverForms)
+  if (serverForms !== lastServerForms) {
+    setLastServerForms(serverForms)
+    setForms(serverForms)
+  }
 
   const query = q.trim().toLowerCase()
+  const time = (s: string | null) => (s ? new Date(s).getTime() : 0)
   const shown = forms
     .filter((f) => !query || f.title.toLowerCase().includes(query))
     .sort((a, b) =>
       sort === "title"
         ? a.title.localeCompare(b.title)
         : sort === "opened"
-          ? b.openedRank - a.openedRank
-          : b.updatedRank - a.updatedRank
+          ? time(b.lastOpenedAt) - time(a.lastOpenedAt)
+          : time(b.updatedAt) - time(a.updatedAt)
     )
-  const remove = (f: DashboardForm) => {
+
+  const rename = async (f: DashboardForm, title: string) => {
+    setForms((list) => list.map((x) => (x.id === f.id ? { ...x, title } : x)))
+    try {
+      await api(`/api/forms/${f.id}`, { method: "PATCH", body: { title } })
+      toast(`Renamed to “${title}”`)
+      router.refresh()
+    } catch (e) {
+      setForms((list) => list.map((x) => (x.id === f.id ? { ...x, title: f.title } : x)))
+      toast.error(errorMessage(e, "We couldn't rename the form. Try again."))
+    }
+  }
+
+  const duplicate = async (f: DashboardForm) => {
+    try {
+      await api(`/api/forms/${f.id}/duplicate`, { method: "POST" })
+      toast(`“${f.title}” duplicated`)
+      router.refresh()
+    } catch (e) {
+      toast.error(errorMessage(e, "We couldn't duplicate the form. Try again."))
+    }
+  }
+
+  const remove = async (f: DashboardForm) => {
     setForms((list) => list.filter((x) => x.id !== f.id))
-    toast(`“${f.title}” deleted`)
+    try {
+      await api(`/api/forms/${f.id}`, { method: "DELETE" })
+      toast(`“${f.title}” deleted`)
+      router.refresh()
+    } catch (e) {
+      setForms(serverForms)
+      toast.error(errorMessage(e, "We couldn't delete the form. Try again."))
+    }
   }
 
   return (
     <div className="flex min-h-svh flex-col bg-background">
-      <AppHeader searchValue={q} onSearchChange={setQ} />
+      <AppHeader user={user} searchValue={q} onSearchChange={setQ} />
 
-      {forms.length === 0 && !loading ? (
-        <DashboardEmpty />
+      {forms.length === 0 ? (
+        <DashboardEmpty {...creator} />
       ) : (
         <>
-          <NewFormBand />
+          <NewFormBand {...creator} />
           <main className="flex-1 px-4 pt-8 pb-12 sm:px-6">
             <div className="mx-auto flex max-w-dashboard flex-col gap-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -302,9 +379,7 @@ function DashboardView({ initialState }: DashboardViewProps) {
                 </div>
               </div>
 
-              {loading ? (
-                <LoadingGrid />
-              ) : shown.length === 0 ? (
+              {shown.length === 0 ? (
                 <div className="rounded-xl border border-dashed px-4 py-12 text-center">
                   <p className="text-sm font-medium">No forms match “{q.trim()}”</p>
                   <p className="mt-1 text-sm text-muted-foreground">
@@ -321,20 +396,19 @@ function DashboardView({ initialState }: DashboardViewProps) {
                       key={f.id}
                       title={f.title}
                       accent={f.accent}
-                      edited={`Edited ${f.edited.charAt(0).toLowerCase()}${f.edited.slice(1)}`}
+                      edited={`Edited ${f.edited}`}
                       responses={f.responses}
                       status={f.status}
                       href={`/forms/${f.id}/edit`}
-                      onRename={(title) =>
-                        setForms((list) => list.map((x) => (x.id === f.id ? { ...x, title } : x)))
-                      }
+                      onRename={(title) => rename(f, title)}
+                      onDuplicate={() => duplicate(f)}
                       onOpenInNewTab={() => window.open(`/forms/${f.id}/edit`, "_blank", "noopener")}
-                      onDelete={() => setForms((list) => list.filter((x) => x.id !== f.id))}
+                      onDelete={f.role === "owner" ? () => remove(f) : undefined}
                     />
                   ))}
                 </div>
               ) : (
-                <FormsListTable forms={shown} onDelete={remove} />
+                <FormsListTable forms={shown} onDuplicate={duplicate} onDelete={remove} />
               )}
             </div>
           </main>

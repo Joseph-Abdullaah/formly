@@ -92,5 +92,5 @@ export async function createSection(formId: string, input: CreateSectionInput) {
         },
       },
     })
-  })
+  }, { timeout: 15000 }) // several round trips to the database; the default 5s is too tight
 }

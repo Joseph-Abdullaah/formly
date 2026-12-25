@@ -665,8 +665,8 @@ function FormlyComponents() {
             </Button>
           }
           link="https://formly.example/f/k3Jd9aQ2xP7z"
-          owner={USER}
-          collaborators={[{ name: "Hodan Abdi", email: "hodan@example.com" }]}
+          currentUser={USER}
+          collaborators={[{ userId: "hodan", name: "Hodan Abdi", email: "hodan@example.com", role: "editor" }]}
         />
       </Demo>
     </>

@@ -48,7 +48,7 @@ function FloatingToolbar({
         className
       )}
     >
-      {items.map(({ label, icon: Icon, onClick }) => (
+      {items.filter((item) => item.onClick).map(({ label, icon: Icon, onClick }) => (
         <Tooltip key={label}>
           <TooltipTrigger asChild>
             <Button

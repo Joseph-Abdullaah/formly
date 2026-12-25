@@ -75,7 +75,7 @@ export async function uploadFile(
     `forms/${question.formId}/${questionId}/${safeName}`,
     file,
     {
-      access: "public",
+      access: "private", // respondents' files: only the form's owner and editors can read them (app/api/files)
       addRandomSuffix: true,
       contentType: file.type || undefined,
     }

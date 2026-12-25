@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
 
 interface AppHeaderProps {
-  user?: FormlyUser
+  user: FormlyUser
   search?: boolean
   searchPlaceholder?: string
   searchValue?: string

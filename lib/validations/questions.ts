@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { imageUrlSchema } from "./image-url"
 
 export const QUESTION_TYPES = [
   "SHORT_ANSWER",
@@ -31,7 +32,7 @@ export const updateQuestionSchema = z
     type: z.enum(QUESTION_TYPES),
     required: z.boolean(),
     config: z.record(z.string(), z.unknown()),
-    imageUrl: z.string().url().nullable(),
+    imageUrl: imageUrlSchema.nullable(),
     points: z.number().int().min(0).max(1000),
     feedback: z
       .object({
@@ -74,7 +75,7 @@ const optionSchema = z.object({
   label: z.string().max(500),
   isOther: z.boolean().default(false),
   isCorrect: z.boolean().default(false),
-  imageUrl: z.string().url().nullable().default(null),
+  imageUrl: imageUrlSchema.nullable().default(null),
   navAction: z.enum(["NEXT", "GO_TO_SECTION", "SUBMIT"]).default("NEXT"),
   targetSectionId: z.string().min(1).nullable().default(null),
 })

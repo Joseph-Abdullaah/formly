@@ -28,6 +28,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { authClient } from "@/lib/auth-client"
 import { cn } from "@/lib/utils"
 
 export interface FormlyUser {
@@ -67,11 +68,12 @@ function UserAvatar({
   )
 }
 
-/** Mock signed-in user until auth is wired to the UI. */
+/** Sample user for the /components showcase only; pages pass the signed-in user. */
 export const MOCK_USER: FormlyUser = { name: "Joseph Abdullahi", email: "joseph@example.com" }
 
 interface UserMenuProps {
-  user?: FormlyUser
+  /** The signed-in user (from the server session). */
+  user: FormlyUser
   /** Override the default behaviour (dashboard link, account dialog, help toast). */
   onNavigate?: (where: NavTarget) => void
   onSignOut?: () => void
@@ -80,13 +82,7 @@ interface UserMenuProps {
 }
 
 /** The account menu behind the avatar. Appearance applies at once via next-themes. */
-function UserMenu({
-  user = MOCK_USER,
-  onNavigate,
-  onSignOut,
-  align = "end",
-  defaultOpen,
-}: UserMenuProps) {
+function UserMenu({ user, onNavigate, onSignOut, align = "end", defaultOpen }: UserMenuProps) {
   const { theme = "system", setTheme } = useTheme()
   const router = useRouter()
   const [accountOpen, setAccountOpen] = React.useState(false)
@@ -95,11 +91,14 @@ function UserMenu({
     if (onNavigate) return onNavigate(where)
     if (where === "dashboard") router.push("/dashboard")
     else if (where === "account") setAccountOpen(true)
-    else toast("Help and feedback opens in a new tab")
+    else window.open("mailto:hello@formly.example?subject=Formly%20feedback", "_blank")
   }
-  const signOut = () => {
+  const signOut = async () => {
     if (onSignOut) return onSignOut()
-    router.push("/sign-in")
+    const { error } = await authClient.signOut()
+    if (error) return toast.error("We couldn't sign you out. Try again.")
+    router.replace("/sign-in")
+    router.refresh()
   }
 
   return (

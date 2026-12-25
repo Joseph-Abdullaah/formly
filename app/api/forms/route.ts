@@ -21,7 +21,7 @@ export async function POST(req: Request) {
     if (!result.success)
       return sendError(422, "VALIDATION_ERROR", "Invalid data")
 
-    const form = await createForm(user.id, result.data.title)
+    const form = await createForm(user.id, result.data.title, result.data.template)
     return NextResponse.json(form, { status: 201 })
   } catch (error) {
     console.error(error)

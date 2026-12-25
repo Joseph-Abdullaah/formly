@@ -15,6 +15,10 @@ interface FormHeaderCardProps {
   accent?: Accent
   /** Respondent page: "* Indicates required question". */
   requiredNote?: boolean
+  /** Header image (Form.theme.headerImageUrl), shown as a banner above the card. */
+  imageUrl?: string | null
+  /** Small label at the top, e.g. "Section 1 of 3". */
+  badge?: string
   className?: string
   children?: React.ReactNode
 }
@@ -27,18 +31,25 @@ function FormHeaderCard({
   onChange,
   accent,
   requiredNote,
+  imageUrl,
+  badge,
   className,
   children,
 }: FormHeaderCardProps) {
-  return (
+  const card = (
     <section
       data-accent={accent}
       className={cn(
         "relative overflow-hidden rounded-lg border bg-card px-6 pt-8 pb-6 text-card-foreground shadow-sm",
         "before:absolute before:inset-x-0 before:top-0 before:h-2 before:bg-form-accent",
-        className
+        !imageUrl && className
       )}
     >
+      {badge ? (
+        <span className="mb-3 inline-block rounded-md bg-form-accent px-2 py-0.5 text-xs font-medium text-on-form-accent">
+          {badge}
+        </span>
+      ) : null}
       {editable ? (
         <div className="flex flex-col gap-2">
           <InlineInput
@@ -73,6 +84,15 @@ function FormHeaderCard({
       ) : null}
       {children}
     </section>
+  )
+
+  if (!imageUrl) return card
+  return (
+    <div className={cn("flex flex-col gap-3", className)}>
+      {/* eslint-disable-next-line @next/next/no-img-element -- owner-uploaded image on the Blob host */}
+      <img src={imageUrl} alt="" className="h-36 w-full rounded-lg border object-cover sm:h-44" />
+      {card}
+    </div>
   )
 }
 

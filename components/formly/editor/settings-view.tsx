@@ -3,7 +3,7 @@
 import * as React from "react"
 import { toast } from "sonner"
 
-import { useFormEditor, type FormFont } from "@/components/formly/editor/form-editor"
+import { useFormEditor, type FormFont, type FormSettings } from "@/components/formly/editor/form-editor"
 import { ThemePicker } from "@/components/formly/theme-picker"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
@@ -13,21 +13,6 @@ import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { cn } from "@/lib/utils"
-
-/* Mock settings (replace with the Form row's settings columns). */
-const MOCK_SETTINGS = {
-  collectEmails: true,
-  allowEditAfterSubmit: false,
-  limitOneResponse: false,
-  showProgressBar: false,
-  shuffleQuestions: false,
-  showSubmitAnother: true,
-  requiredByDefault: false,
-  confirmationMessage:
-    "Thanks for registering. We'll send the venue details to your email a day before the meetup.",
-  isQuiz: false,
-  releaseGrade: "immediate" as "immediate" | "manual",
-}
 
 function SettingsCard({
   title,
@@ -65,15 +50,13 @@ function Row({ children, className, first }: { children: React.ReactNode; classN
 function SwitchRow({
   label,
   description,
-  defaultChecked,
   checked,
   onCheckedChange,
 }: {
   label: string
   description?: string
-  defaultChecked?: boolean
-  checked?: boolean
-  onCheckedChange?: (v: boolean) => void
+  checked: boolean
+  onCheckedChange: (v: boolean) => void
 }) {
   const id = React.useId()
   return (
@@ -89,7 +72,6 @@ function SwitchRow({
       <Switch
         id={id}
         aria-describedby={description ? `${id}-d` : undefined}
-        defaultChecked={defaultChecked}
         checked={checked}
         onCheckedChange={onCheckedChange}
       />
@@ -103,11 +85,19 @@ const FONT_FAMILY: Record<FormFont, string> = {
   mono: "font-mono",
 }
 
-/** Editor → Settings tab. Every change "autosaves" (flashes SaveStatus). */
+const QUIZ_VISIBILITY = [
+  ["showMissed", "Missed questions"],
+  ["showCorrect", "Correct answers"],
+  ["showPoints", "Point values"],
+] as const
+
+/** Editor → Settings tab. Every change saves at once (text after a short pause). */
 function SettingsView() {
-  const { name, accent, setAccent, font, setFont, touch } = useFormEditor()
-  const [quiz, setQuiz] = React.useState(MOCK_SETTINGS.isQuiz)
-  const [release, setRelease] = React.useState<string>(MOCK_SETTINGS.releaseGrade)
+  const { name, description, accent, setAccent, font, setFont, settings, updateSettings } = useFormEditor()
+  const quiz = settings.quizSettings ?? {}
+  const set = <K extends keyof FormSettings>(key: K) => (value: FormSettings[K]) => updateSettings({ [key]: value })
+  const setQuiz = (patch: NonNullable<FormSettings["quizSettings"]>) =>
+    updateSettings({ quizSettings: { ...quiz, ...patch } })
 
   return (
     <div className="mx-auto flex w-full max-w-editor flex-col gap-3">
@@ -116,14 +106,11 @@ function SettingsView() {
           <SwitchRow
             label="Make this a quiz"
             description="Set correct answers and point values. Respondents see a score when they submit."
-            checked={quiz}
-            onCheckedChange={(v) => {
-              setQuiz(v)
-              touch()
-            }}
+            checked={settings.isQuiz}
+            onCheckedChange={set("isQuiz")}
           />
         </Row>
-        {quiz ? (
+        {settings.isQuiz ? (
           <>
             <Row className="flex flex-col gap-3">
               <span id="release-label" className="text-sm font-medium">
@@ -131,11 +118,8 @@ function SettingsView() {
               </span>
               <RadioGroup
                 aria-labelledby="release-label"
-                value={release}
-                onValueChange={(v) => {
-                  setRelease(v)
-                  touch()
-                }}
+                value={quiz.releaseGrade ?? "immediate"}
+                onValueChange={(v) => setQuiz({ releaseGrade: v as "immediate" | "manual" })}
               >
                 <div className="flex items-center gap-3">
                   <RadioGroupItem value="immediate" id="rg-now" />
@@ -153,10 +137,14 @@ function SettingsView() {
             </Row>
             <Row className="flex flex-col gap-3">
               <span className="text-sm font-medium">Respondents can see</span>
-              {["Missed questions", "Correct answers", "Point values"].map((label) => (
-                <div key={label} className="flex items-center gap-3">
-                  <Checkbox id={`see-${label}`} defaultChecked onCheckedChange={touch} />
-                  <Label htmlFor={`see-${label}`} className="font-normal">
+              {QUIZ_VISIBILITY.map(([key, label]) => (
+                <div key={key} className="flex items-center gap-3">
+                  <Checkbox
+                    id={`see-${key}`}
+                    checked={quiz[key] ?? true}
+                    onCheckedChange={(v) => setQuiz({ [key]: v === true })}
+                  />
+                  <Label htmlFor={`see-${key}`} className="font-normal">
                     {label}
                   </Label>
                 </div>
@@ -171,25 +159,25 @@ function SettingsView() {
           <SwitchRow
             label="Collect email addresses"
             description="Respondents enter an email before submitting."
-            defaultChecked={MOCK_SETTINGS.collectEmails}
-            onCheckedChange={touch}
+            checked={settings.collectEmails}
+            onCheckedChange={set("collectEmails")}
           />
         </Row>
         <Row>
           <SwitchRow
             label="Allow response editing"
             description="Respondents get a link to change their answers after submitting."
-            defaultChecked={MOCK_SETTINGS.allowEditAfterSubmit}
-            onCheckedChange={touch}
+            checked={settings.allowEditAfterSubmit}
+            onCheckedChange={set("allowEditAfterSubmit")}
           />
         </Row>
         <Row className="pb-5">
           <SwitchRow
             label="Limit to 1 response"
             description="Respondents sign in so each person can answer only once."
-            defaultChecked={MOCK_SETTINGS.limitOneResponse}
+            checked={settings.limitOneResponse}
             onCheckedChange={(v) => {
-              touch()
+              updateSettings({ limitOneResponse: v })
               if (v) toast("Respondents will need to sign in")
             }}
           />
@@ -198,20 +186,20 @@ function SettingsView() {
 
       <SettingsCard title="Presentation" description="What respondents see while and after they answer.">
         <Row>
-          <SwitchRow label="Show progress bar" defaultChecked={MOCK_SETTINGS.showProgressBar} onCheckedChange={touch} />
+          <SwitchRow label="Show progress bar" checked={settings.showProgressBar} onCheckedChange={set("showProgressBar")} />
         </Row>
         <Row>
           <SwitchRow
             label="Shuffle question order"
-            defaultChecked={MOCK_SETTINGS.shuffleQuestions}
-            onCheckedChange={touch}
+            checked={settings.shuffleQuestions}
+            onCheckedChange={set("shuffleQuestions")}
           />
         </Row>
         <Row>
           <SwitchRow
             label="Show link to submit another response"
-            defaultChecked={MOCK_SETTINGS.showSubmitAnother}
-            onCheckedChange={touch}
+            checked={settings.showSubmitAnother}
+            onCheckedChange={set("showSubmitAnother")}
           />
         </Row>
         <Row className="pb-5">
@@ -220,8 +208,9 @@ function SettingsView() {
             <Textarea
               id="confirm-msg"
               rows={2}
-              defaultValue={MOCK_SETTINGS.confirmationMessage}
-              onChange={touch}
+              maxLength={1000}
+              value={settings.confirmationMessage}
+              onChange={(e) => updateSettings({ confirmationMessage: e.target.value })}
             />
             <FieldDescription>
               Shown after someone submits. Leave empty to use “Your response has been recorded.”
@@ -233,13 +222,7 @@ function SettingsView() {
       <SettingsCard title="Theme" description="Colour and type for this form's public page.">
         <Row className="flex flex-wrap items-center justify-between gap-6">
           <span className="text-sm font-medium">Colour</span>
-          <ThemePicker
-            value={accent}
-            onValueChange={(a) => {
-              setAccent(a)
-              touch()
-            }}
-          />
+          <ThemePicker value={accent} onValueChange={setAccent} />
         </Row>
         <Row className="flex flex-wrap items-center justify-between gap-6">
           <span id="font-label" className="text-sm font-medium">
@@ -250,11 +233,7 @@ function SettingsView() {
             variant="outline"
             aria-labelledby="font-label"
             value={font}
-            onValueChange={(v) => {
-              if (!v) return
-              setFont(v as FormFont)
-              touch()
-            }}
+            onValueChange={(v) => v && setFont(v as FormFont)}
           >
             <ToggleGroupItem value="default" className="px-3">
               Default
@@ -276,7 +255,7 @@ function SettingsView() {
             )}
           >
             <p className="text-[22px] leading-7 font-semibold">{name || "Untitled form"}</p>
-            <p className="mt-1 text-sm text-muted-foreground">Monthly meetup for network engineers.</p>
+            {description ? <p className="mt-1 text-sm text-muted-foreground">{description}</p> : null}
           </div>
         </Row>
       </SettingsCard>
@@ -286,8 +265,8 @@ function SettingsView() {
           <SwitchRow
             label="Make questions required by default"
             description="Applies to questions you add from now on."
-            defaultChecked={MOCK_SETTINGS.requiredByDefault}
-            onCheckedChange={touch}
+            checked={settings.requiredByDefault}
+            onCheckedChange={set("requiredByDefault")}
           />
         </Row>
       </SettingsCard>
